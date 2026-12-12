@@ -1,7 +1,14 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
+import {
+  requireAdministrator,
+  authorizationErrorResponse,
+} from "../../../../../../lib/auth/permissions";
+
 export const dynamic = "force-dynamic";
+
+export const revalidate = 0;
 
 function getSupabase() {
   const supabaseUrl =
@@ -30,8 +37,22 @@ function getSupabase() {
   );
 }
 
+function privateResponse(
+  message: string,
+  status: number
+) {
+  return new NextResponse(message, {
+    status,
+    headers: {
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
 export async function GET(
-  request: Request,
+  _request: Request,
   context: {
     params: Promise<{
       id: string;
@@ -39,36 +60,46 @@ export async function GET(
   }
 ) {
   try {
-    const { id } =
-      await context.params;
+    // Verify authorization before accessing
+    // privileged database or storage operations.
 
-    const supabase =
-      getSupabase();
+    await requireAdministrator();
+
+    const { id } = await context.params;
+
+    const validUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    if (!validUuid.test(id)) {
+      return privateResponse(
+        "Invalid document identifier.",
+        400
+      );
+    }
+
+    const supabase = getSupabase();
 
     const {
       data: document,
       error,
-    } =
-      await supabase
-        .from("reo_documents")
-        .select(`
-          id,
-          storage_bucket,
-          storage_path
-        `)
-        .eq("id", id)
-        .maybeSingle();
+    } = await supabase
+      .from("reo_documents")
+      .select(`
+        id,
+        storage_bucket,
+        storage_path
+      `)
+      .eq("id", id)
+      .maybeSingle();
 
     if (error) {
       throw error;
     }
 
     if (!document) {
-      return new NextResponse(
+      return privateResponse(
         "Document not found.",
-        {
-          status: 404,
-        }
+        404
       );
     }
 
@@ -76,54 +107,55 @@ export async function GET(
       !document.storage_bucket ||
       !document.storage_path
     ) {
-      return new NextResponse(
+      return privateResponse(
         "Document storage information is missing.",
-        {
-          status: 404,
-        }
+        404
       );
     }
 
     const {
       data: signedData,
       error: signedError,
-    } =
-      await supabase.storage
-        .from(
-          document.storage_bucket
-        )
-        .createSignedUrl(
-          document.storage_path,
-          60
-        );
+    } = await supabase.storage
+      .from(document.storage_bucket)
+      .createSignedUrl(
+        document.storage_path,
+        60
+      );
 
     if (signedError) {
       throw signedError;
     }
 
     if (!signedData?.signedUrl) {
-      return new NextResponse(
-        "Unable to generate secure document link.",
-        {
-          status: 500,
-        }
+      return privateResponse(
+        "Unable to generate document link.",
+        500
       );
     }
 
-    return NextResponse.redirect(
+    const response = NextResponse.redirect(
       signedData.signedUrl
     );
-  } catch (error) {
-    console.error(
-      "Secure document view error:",
-      error
+
+    response.headers.set(
+      "Cache-Control",
+      "private, no-store"
     );
 
-    return new NextResponse(
-      "Unable to open document.",
-      {
-        status: 500,
-      }
+    response.headers.set(
+      "Referrer-Policy",
+      "no-referrer"
     );
+
+    response.headers.set(
+      "X-Content-Type-Options",
+      "nosniff"
+    );
+
+    return response;
+
+  } catch (error) {
+    return authorizationErrorResponse(error);
   }
 }
