@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
+import {
+  requireAdministrator,
+  authorizationErrorResponse,
+} from "../../../../../../lib/auth/permissions";
 export const dynamic = "force-dynamic";
 
 function getSupabase() {
@@ -65,6 +69,7 @@ export async function GET(
   }
 ) {
   try {
+    await requireAdministrator();
     const { id: assetId } =
       await context.params;
 
@@ -107,6 +112,12 @@ export async function GET(
       closing,
     });
   } catch (error) {
+    const authResponse =
+      authorizationErrorResponse(error);
+
+    if (authResponse) {
+      return authResponse;
+    }
     console.error(
       "CAROLINA REO CLOSING GET ERROR:",
       error
@@ -134,6 +145,7 @@ export async function POST(
   }
 ) {
   try {
+    await requireAdministrator();
     const { id: assetId } =
       await context.params;
 
@@ -716,6 +728,12 @@ export async function POST(
       hasCriticalException,
     });
   } catch (error) {
+    const authResponse =
+      authorizationErrorResponse(error);
+
+    if (authResponse) {
+      return authResponse;
+    }
     console.error(
       "CAROLINA REO CLOSING ERROR:",
       error
