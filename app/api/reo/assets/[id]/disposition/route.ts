@@ -1,7 +1,16 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
+import {
+  requireAdministrator,
+  authorizationErrorResponse,
+} from "../../../../../../lib/auth/permissions";
+
 export const dynamic = "force-dynamic";
+
+const noCacheHeaders = {
+  "Cache-Control": "private, no-store, max-age=0",
+};
 
 function getSupabase() {
   const supabaseUrl =
@@ -39,17 +48,21 @@ export async function GET(
   }
 ) {
   try {
+    // Require an active, authorized administrator
+    // before accessing privileged database records.
+    await requireAdministrator();
+
     const { id: assetId } =
       await context.params;
 
     if (!assetId) {
       return NextResponse.json(
         {
-          error:
-            "Asset ID is required.",
+          error: "Asset ID is required.",
         },
         {
           status: 400,
+          headers: noCacheHeaders,
         }
       );
     }
@@ -162,39 +175,27 @@ export async function GET(
       );
     }
 
-    if (
-      closingResult.error
-    ) {
+    if (closingResult.error) {
       throw closingResult.error;
     }
 
-    if (
-      contractResult.error
-    ) {
+    if (contractResult.error) {
       throw contractResult.error;
     }
 
-    if (
-      marketingResult.error
-    ) {
+    if (marketingResult.error) {
       throw marketingResult.error;
     }
 
-    if (
-      offerResult.error
-    ) {
+    if (offerResult.error) {
       throw offerResult.error;
     }
 
-    if (
-      activityResult.error
-    ) {
+    if (activityResult.error) {
       throw activityResult.error;
     }
 
-    if (
-      taskResult.error
-    ) {
+    if (taskResult.error) {
       throw taskResult.error;
     }
 
@@ -222,15 +223,13 @@ export async function GET(
     const completedTasks =
       tasks.filter(
         (task) =>
-          task.status ===
-          "completed"
+          task.status === "completed"
       );
 
     const openTasks =
       tasks.filter(
         (task) =>
-          task.status ===
-          "open"
+          task.status === "open"
       );
 
     let daysInInventory:
@@ -268,60 +267,78 @@ export async function GET(
         );
     }
 
-    return NextResponse.json({
-      success: true,
+    return NextResponse.json(
+      {
+        success: true,
 
-      report: {
-        asset,
-        closing,
-        contract,
-        marketing,
-        acceptedOffer,
-        activities,
-        tasks,
+        report: {
+          asset,
+          closing,
+          contract,
+          marketing,
+          acceptedOffer,
+          activities,
+          tasks,
 
-        metrics: {
-          daysInInventory,
-          totalTasks:
-            tasks.length,
+          metrics: {
+            daysInInventory,
 
-          completedTasks:
-            completedTasks.length,
+            totalTasks:
+              tasks.length,
 
-          openTasks:
-            openTasks.length,
+            completedTasks:
+              completedTasks.length,
 
-          totalActivities:
-            activities.length,
+            openTasks:
+              openTasks.length,
 
-          finalSalePrice:
-            closing?.gross_sale_price ??
-            acceptedOffer?.accepted_price ??
-            asset.accepted_offer ??
-            null,
+            totalActivities:
+              activities.length,
 
-          netProceeds:
-            closing?.net_proceeds ??
-            null,
+            finalSalePrice:
+              closing?.gross_sale_price ??
+              acceptedOffer?.accepted_price ??
+              asset.accepted_offer ??
+              null,
 
-          originalListPrice:
-            marketing?.original_list_price ??
-            asset.initial_list_price ??
-            null,
+            netProceeds:
+              closing?.net_proceeds ??
+              null,
 
-          finalListPrice:
-            marketing?.current_list_price ??
-            asset.initial_list_price ??
-            null,
+            originalListPrice:
+              marketing?.original_list_price ??
+              asset.initial_list_price ??
+              null,
 
-          dispositionDate:
-            closing?.closing_date ??
-            asset.disposition_date ??
-            null,
+            finalListPrice:
+              marketing?.current_list_price ??
+              asset.initial_list_price ??
+              null,
+
+            dispositionDate:
+              closing?.closing_date ??
+              asset.disposition_date ??
+              null,
+          },
         },
       },
-    });
+      {
+        headers: noCacheHeaders,
+      }
+    );
   } catch (error) {
+    const authResponse =
+      authorizationErrorResponse(error);
+
+    if (authResponse) {
+      authResponse.headers.set(
+        "Cache-Control",
+        noCacheHeaders["Cache-Control"]
+      );
+
+      return authResponse;
+    }
+
     console.error(
       "CAROLINA REO DISPOSITION REPORT ERROR:",
       error
@@ -330,12 +347,11 @@ export async function GET(
     return NextResponse.json(
       {
         error:
-          error instanceof Error
-            ? error.message
-            : "Unable to load disposition report.",
+          "Unable to load disposition report.",
       },
       {
         status: 500,
+        headers: noCacheHeaders,
       }
     );
   }
