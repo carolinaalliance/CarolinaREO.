@@ -1,3 +1,4 @@
+import AccountMenu from "./components/AccountMenu";
 import Link from "next/link";
 import { createClient } from "@supabase/supabase-js";
 import {
@@ -382,23 +383,8 @@ export default async function AdminPage() {
             </nav>
 
             <div className="border-t border-white/10 p-4">
-              <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-600 text-sm font-semibold">
-                    PH
-                  </div>
-
-                  <div>
-                    <div className="text-sm font-semibold">
-                      Administrator
-                    </div>
-                    <div className="text-xs text-slate-500">
-                      Carolina REO
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+              <AccountMenu />
+             </div>
           </div>
         </aside>
 
