@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
+import {
+  requireAdministrator,
+  authorizationErrorResponse,
+} from "../../../../../../lib/auth/permissions";
+
 export const dynamic = "force-dynamic";
 
 function getSupabase() {
@@ -18,16 +23,24 @@ function getSupabase() {
     );
   }
 
-  return createClient(
-    supabaseUrl,
-    serviceKey,
-    {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-      },
-    }
-  );
+  return createClient(supabaseUrl, serviceKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+}
+
+function jsonResponse(
+  body: Record<string, unknown>,
+  status = 200
+) {
+  return NextResponse.json(body, {
+    status,
+    headers: {
+      "Cache-Control": "private, no-store",
+    },
+  });
 }
 
 function numberOrNull(value: unknown) {
@@ -39,58 +52,304 @@ function numberOrNull(value: unknown) {
     return null;
   }
 
-  const parsed = Number(
-    String(value).replace(/[$,]/g, "")
-  );
+  if (
+    typeof value !== "number" &&
+    typeof value !== "string"
+  ) {
+    throw new Error("Invalid financial value.");
+  }
 
-  return Number.isFinite(parsed)
-    ? parsed
-    : null;
+  const text = String(value)
+    .trim()
+    .replace(/[$,]/g, "");
+
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) {
+    throw new Error("Invalid financial value.");
+  }
+
+  const parsed = Number(text);
+
+  if (
+    !Number.isFinite(parsed) ||
+    parsed < 0 ||
+    parsed > Number.MAX_SAFE_INTEGER / 100
+  ) {
+    throw new Error("Invalid financial value.");
+  }
+
+  return parsed;
 }
 
 function dateOrNull(value: unknown) {
-  if (!value) return null;
+  if (
+    value === null ||
+    value === undefined ||
+    value === ""
+  ) {
+    return null;
+  }
 
-  const text = String(value).trim();
+  if (typeof value !== "string") {
+    throw new Error("Invalid date.");
+  }
 
-  return text || null;
+  const text = value.trim();
+
+  if (!text) return null;
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    throw new Error("Invalid date format.");
+  }
+
+  const date = new Date(`${text}T00:00:00Z`);
+
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== text
+  ) {
+    throw new Error("Invalid calendar date.");
+  }
+
+  return text;
+}
+
+function textOrNull(value: unknown) {
+  if (
+    value === null ||
+    value === undefined ||
+    value === ""
+  ) {
+    return null;
+  }
+
+  if (typeof value !== "string") {
+    throw new Error("Invalid text value.");
+  }
+
+  return value.trim() || null;
+}
+
+// --------------------------------------------------
+// CONTRACT FIELD DEFINITIONS
+// --------------------------------------------------
+
+const booleanFields = {
+  earnestMoneyReceived: "earnest_money_received",
+  executedContractReceived: "executed_contract_received",
+  inspectionComplete: "inspection_complete",
+  repairRequestReceived: "repair_request_received",
+  repairAgreementComplete: "repair_agreement_complete",
+  appraisalOrdered: "appraisal_ordered",
+  appraisalComplete: "appraisal_complete",
+  financingApproved: "financing_approved",
+  clearToClose: "clear_to_close",
+  titleOrdered: "title_ordered",
+  titleClear: "title_clear",
+  addendaReceived: "addenda_received",
+  closingPackageReady: "closing_package_ready",
+  financingIssue: "financing_issue",
+  appraisalIssue: "appraisal_issue",
+  titleIssue: "title_issue",
+  buyerDefaultRisk: "buyer_default_risk",
+  legalReviewNeeded: "legal_review_needed",
+};
+
+const moneyFields = {
+  acceptedPrice: "accepted_price",
+  earnestMoneyAmount: "earnest_money_amount",
+  appraisedValue: "appraised_value",
+};
+
+const dateFields = {
+  contractDate: "contract_date",
+  closingDate: "closing_date",
+  earnestMoneyDueDate: "earnest_money_due_date",
+  earnestMoneyReceivedDate: "earnest_money_received_date",
+  dueDiligenceDeadline: "due_diligence_deadline",
+  inspectionDeadline: "inspection_deadline",
+  financingDeadline: "financing_deadline",
+  appraisalDeadline: "appraisal_deadline",
+  titleDeadline: "title_deadline",
+};
+
+const textFields = {
+  buyerName: "buyer_name",
+  buyerAgentName: "buyer_agent_name",
+  financingType: "financing_type",
+  lenderName: "lender_name",
+  earnestMoneyHolder: "earnest_money_holder",
+  attorneyName: "attorney_name",
+  titleCompany: "title_company",
+  contractNotes: "contract_notes",
+};
+
+function hasField(
+  body: Record<string, unknown>,
+  field: string
+) {
+  return Object.prototype.hasOwnProperty.call(
+    body,
+    field
+  );
 }
 
 export async function POST(
   request: Request,
   context: {
-    params: Promise<{
-      id: string;
-    }>;
+    params: Promise<{ id: string }>;
   }
 ) {
   try {
+    // --------------------------------------------------
+    // 1. AUTHENTICATION AND AUTHORIZATION
+    // --------------------------------------------------
+
+    await requireAdministrator();
+
     const { id: assetId } =
       await context.params;
 
-    if (!assetId) {
-      return NextResponse.json(
+    if (
+      !assetId ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        assetId
+      )
+    ) {
+      return jsonResponse(
         {
-          error:
-            "Asset ID is required.",
+          success: false,
+          error: "A valid asset ID is required.",
         },
+        400
+      );
+    }
+
+    // --------------------------------------------------
+    // 2. VALIDATE REQUEST BODY
+    // --------------------------------------------------
+
+    let rawBody: unknown;
+
+    try {
+      rawBody = await request.json();
+    } catch {
+      return jsonResponse(
         {
-          status: 400,
-        }
+          success: false,
+          error: "Invalid request body.",
+        },
+        400
+      );
+    }
+
+    if (
+      !rawBody ||
+      typeof rawBody !== "object" ||
+      Array.isArray(rawBody)
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          error: "Invalid contract information.",
+        },
+        400
       );
     }
 
     const body =
-      await request.json();
+      rawBody as Record<string, unknown>;
 
-    const supabase =
-      getSupabase();
+    const contractUpdates:
+      Record<string, unknown> = {};
 
-    const now =
-      new Date().toISOString();
+    // Validate boolean fields.
+
+    for (const [input, column] of Object.entries(
+      booleanFields
+    )) {
+      if (!hasField(body, input)) continue;
+
+      if (typeof body[input] !== "boolean") {
+        return jsonResponse(
+          {
+            success: false,
+            error: `Invalid value for ${input}.`,
+          },
+          400
+        );
+      }
+
+      contractUpdates[column] = body[input];
+    }
+
+    // Validate financial fields.
+
+    for (const [input, column] of Object.entries(
+      moneyFields
+    )) {
+      if (!hasField(body, input)) continue;
+
+      try {
+        contractUpdates[column] =
+          numberOrNull(body[input]);
+      } catch {
+        return jsonResponse(
+          {
+            success: false,
+            error: `Invalid financial value for ${input}.`,
+          },
+          400
+        );
+      }
+    }
+
+    // Validate dates.
+
+    for (const [input, column] of Object.entries(
+      dateFields
+    )) {
+      if (!hasField(body, input)) continue;
+
+      try {
+        contractUpdates[column] =
+          dateOrNull(body[input]);
+      } catch {
+        return jsonResponse(
+          {
+            success: false,
+            error: `Invalid date for ${input}.`,
+          },
+          400
+        );
+      }
+    }
+
+    // Validate text fields.
+
+    for (const [input, column] of Object.entries(
+      textFields
+    )) {
+      if (!hasField(body, input)) continue;
+
+      try {
+        contractUpdates[column] =
+          textOrNull(body[input]);
+      } catch {
+        return jsonResponse(
+          {
+            success: false,
+            error: `Invalid text value for ${input}.`,
+          },
+          400
+        );
+      }
+    }
+
+    const supabase = getSupabase();
+    const now = new Date().toISOString();
 
     // --------------------------------------------------
-    // CONFIRM ASSET EXISTS
+    // 3. CONFIRM ASSET EXISTS
     // --------------------------------------------------
 
     const {
@@ -105,288 +364,171 @@ export async function POST(
         accepted_offer
       `)
       .eq("id", assetId)
-      .single();
+      .maybeSingle();
 
-    if (assetError || !asset) {
-      return NextResponse.json(
+    if (assetError) {
+      throw assetError;
+    }
+
+    if (!asset) {
+      return jsonResponse(
         {
-          error:
-            "Asset could not be found.",
+          success: false,
+          error: "Asset could not be found.",
         },
-        {
-          status: 404,
-        }
+        404
       );
     }
 
     // --------------------------------------------------
-    // CLOSING READINESS
+    // 4. PROTECT ASSET LIFECYCLE
+    // --------------------------------------------------
+
+    if (asset.workflow_stage === "disposed") {
+      return jsonResponse(
+        {
+          success: false,
+          error:
+            "Disposed assets cannot be modified through the Under Contract workspace.",
+        },
+        409
+      );
+    }
+
+    if (
+      !["under_contract", "closing"].includes(
+        asset.workflow_stage || ""
+      )
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          error:
+            "The asset must be Under Contract or in Closing before this workspace can be updated.",
+        },
+        409
+      );
+    }
+
+    if (
+      Object.keys(contractUpdates).length === 0
+    ) {
+      return jsonResponse(
+        {
+          success: false,
+          error:
+            "No valid contract information was submitted.",
+        },
+        400
+      );
+    }
+
+    // --------------------------------------------------
+    // 5. LOAD EXISTING CONTRACT RECORD
+    // Preserve fields omitted from the request.
+    // --------------------------------------------------
+
+    const {
+      data: existingContract,
+      error: existingContractError,
+    } = await supabase
+      .from("reo_contract_records")
+      .select("*")
+      .eq("asset_id", assetId)
+      .maybeSingle();
+
+    if (existingContractError) {
+      throw existingContractError;
+    }
+
+    const effectiveContract:
+      Record<string, unknown> = {
+        ...(existingContract || {}),
+        ...contractUpdates,
+      };
+
+    // --------------------------------------------------
+    // 6. CLOSING READINESS
     // --------------------------------------------------
 
     const readinessItems = [
-      Boolean(
-        body.earnestMoneyReceived
-      ),
-
-      Boolean(
-        body.executedContractReceived
-      ),
-
-      Boolean(
-        body.inspectionComplete
-      ),
-
-      Boolean(
-        body.appraisalComplete
-      ),
-
-      Boolean(
-        body.financingApproved
-      ),
-
-      Boolean(
-        body.titleClear
-      ),
-
-      Boolean(
-        body.clearToClose
-      ),
-
-      Boolean(
-        body.closingPackageReady
-      ),
+      effectiveContract.earnest_money_received === true,
+      effectiveContract.executed_contract_received === true,
+      effectiveContract.inspection_complete === true,
+      effectiveContract.appraisal_complete === true,
+      effectiveContract.financing_approved === true,
+      effectiveContract.title_clear === true,
+      effectiveContract.clear_to_close === true,
+      effectiveContract.closing_package_ready === true,
     ];
 
     const readinessCount =
-      readinessItems.filter(
-        Boolean
-      ).length;
+      readinessItems.filter(Boolean).length;
 
-    const closingReadiness =
-      Math.round(
-        (
-          readinessCount /
-          readinessItems.length
-        ) * 100
-      );
+    const closingReadiness = Math.round(
+      (readinessCount / readinessItems.length) *
+        100
+    );
 
     // --------------------------------------------------
-    // EXCEPTIONS
+    // 7. CRITICAL EXCEPTIONS
     // --------------------------------------------------
 
     const hasCriticalException =
-      Boolean(body.financingIssue) ||
-      Boolean(body.appraisalIssue) ||
-      Boolean(body.titleIssue) ||
-      Boolean(
-        body.buyerDefaultRisk
-      ) ||
-      Boolean(
-        body.legalReviewNeeded
-      );
+      effectiveContract.financing_issue === true ||
+      effectiveContract.appraisal_issue === true ||
+      effectiveContract.title_issue === true ||
+      effectiveContract.buyer_default_risk === true ||
+      effectiveContract.legal_review_needed === true;
 
     const eligibleForClosing =
       closingReadiness === 100 &&
       !hasCriticalException;
 
+    const wasApprovedForClosing =
+      existingContract?.approved_for_closing === true;
+
+    const movedToClosing =
+      eligibleForClosing &&
+      asset.workflow_stage === "under_contract";
+
+    const newlyApprovedForClosing =
+      eligibleForClosing &&
+      !wasApprovedForClosing;
+
     // --------------------------------------------------
-    // SAVE CONTRACT WORKSPACE
-    // One permanent editable record per asset.
+    // 8. SAVE CONTRACT WORKSPACE
     // --------------------------------------------------
+
+    const contractPayload:
+      Record<string, unknown> = {};
+
+    for (const column of Object.values(
+      booleanFields
+    )) {
+      contractPayload[column] =
+        effectiveContract[column] === true;
+    }
+
+    for (const column of [
+      ...Object.values(moneyFields),
+      ...Object.values(dateFields),
+      ...Object.values(textFields),
+    ]) {
+      contractPayload[column] =
+        effectiveContract[column] ?? null;
+    }
 
     const {
       data: contractRecord,
       error: contractError,
     } = await supabase
-      .from(
-        "reo_contract_records"
-      )
+      .from("reo_contract_records")
       .upsert(
         {
-          asset_id:
-            assetId,
+          ...contractPayload,
 
-          contract_date:
-            dateOrNull(
-              body.contractDate
-            ),
-
-          accepted_price:
-            numberOrNull(
-              body.acceptedPrice
-            ),
-
-          closing_date:
-            dateOrNull(
-              body.closingDate
-            ),
-
-          buyer_name:
-            body.buyerName ||
-            null,
-
-          buyer_agent_name:
-            body.buyerAgentName ||
-            null,
-
-          financing_type:
-            body.financingType ||
-            null,
-
-          lender_name:
-            body.lenderName ||
-            null,
-
-          earnest_money_amount:
-            numberOrNull(
-              body.earnestMoneyAmount
-            ),
-
-          earnest_money_due_date:
-            dateOrNull(
-              body.earnestMoneyDueDate
-            ),
-
-          earnest_money_received:
-            Boolean(
-              body.earnestMoneyReceived
-            ),
-
-          earnest_money_received_date:
-            dateOrNull(
-              body.earnestMoneyReceivedDate
-            ),
-
-          earnest_money_holder:
-            body.earnestMoneyHolder ||
-            null,
-
-          due_diligence_deadline:
-            dateOrNull(
-              body.dueDiligenceDeadline
-            ),
-
-          inspection_deadline:
-            dateOrNull(
-              body.inspectionDeadline
-            ),
-
-          financing_deadline:
-            dateOrNull(
-              body.financingDeadline
-            ),
-
-          appraisal_deadline:
-            dateOrNull(
-              body.appraisalDeadline
-            ),
-
-          title_deadline:
-            dateOrNull(
-              body.titleDeadline
-            ),
-
-          inspection_complete:
-            Boolean(
-              body.inspectionComplete
-            ),
-
-          repair_request_received:
-            Boolean(
-              body.repairRequestReceived
-            ),
-
-          repair_agreement_complete:
-            Boolean(
-              body.repairAgreementComplete
-            ),
-
-          appraisal_ordered:
-            Boolean(
-              body.appraisalOrdered
-            ),
-
-          appraisal_complete:
-            Boolean(
-              body.appraisalComplete
-            ),
-
-          appraised_value:
-            numberOrNull(
-              body.appraisedValue
-            ),
-
-          financing_approved:
-            Boolean(
-              body.financingApproved
-            ),
-
-          clear_to_close:
-            Boolean(
-              body.clearToClose
-            ),
-
-          title_ordered:
-            Boolean(
-              body.titleOrdered
-            ),
-
-          title_clear:
-            Boolean(
-              body.titleClear
-            ),
-
-          attorney_name:
-            body.attorneyName ||
-            null,
-
-          title_company:
-            body.titleCompany ||
-            null,
-
-          executed_contract_received:
-            Boolean(
-              body.executedContractReceived
-            ),
-
-          addenda_received:
-            Boolean(
-              body.addendaReceived
-            ),
-
-          closing_package_ready:
-            Boolean(
-              body.closingPackageReady
-            ),
-
-          financing_issue:
-            Boolean(
-              body.financingIssue
-            ),
-
-          appraisal_issue:
-            Boolean(
-              body.appraisalIssue
-            ),
-
-          title_issue:
-            Boolean(
-              body.titleIssue
-            ),
-
-          buyer_default_risk:
-            Boolean(
-              body.buyerDefaultRisk
-            ),
-
-          legal_review_needed:
-            Boolean(
-              body.legalReviewNeeded
-            ),
-
-          contract_notes:
-            body.contractNotes ||
-            null,
+          asset_id: assetId,
 
           closing_readiness:
             closingReadiness,
@@ -396,320 +538,191 @@ export async function POST(
 
           approved_for_closing_at:
             eligibleForClosing
-              ? now
+              ? existingContract?.approved_for_closing_at ||
+                now
               : null,
 
-          updated_at:
-            now,
+          updated_at: now,
         },
         {
-          onConflict:
-            "asset_id",
+          onConflict: "asset_id",
         }
       )
       .select("*")
       .single();
 
-    if (contractError) {
-      throw contractError;
+    if (contractError || !contractRecord) {
+      throw (
+        contractError ||
+        new Error(
+          "Contract record was not saved."
+        )
+      );
     }
 
     // --------------------------------------------------
-    // UPDATE MASTER ASSET
+    // 9. UPDATE MASTER ASSET
     // --------------------------------------------------
 
     const assetUpdates:
-      Record<
-        string,
-        unknown
-      > = {
-        updated_at:
-          now,
+      Record<string, unknown> = {
+        updated_at: now,
       };
 
     if (
-      body.acceptedPrice
+      hasField(contractUpdates, "accepted_price")
     ) {
       assetUpdates.accepted_offer =
-        numberOrNull(
-          body.acceptedPrice
-        );
+        contractUpdates.accepted_price;
     }
 
     if (
-      body.titleCompany
+      hasField(contractUpdates, "title_company")
     ) {
       assetUpdates.title_company =
-        body.titleCompany;
+        contractUpdates.title_company;
     }
 
     if (
-      body.attorneyName
+      hasField(contractUpdates, "attorney_name")
     ) {
       assetUpdates.attorney =
-        body.attorneyName;
+        contractUpdates.attorney_name;
     }
 
-    if (
-      eligibleForClosing
-    ) {
-      assetUpdates.workflow_stage =
-        "closing";
+    if (movedToClosing) {
+      assetUpdates.workflow_stage = "closing";
     }
 
     const {
-      error:
-        assetUpdateError,
+      data: updatedAsset,
+      error: assetUpdateError,
     } = await supabase
       .from("reo_assets")
-      .update(
-        assetUpdates
-      )
+      .update(assetUpdates)
+      .eq("id", assetId)
       .eq(
-        "id",
-        assetId
-      );
+        "workflow_stage",
+        asset.workflow_stage
+      )
+      .select("id")
+      .maybeSingle();
 
     if (assetUpdateError) {
       throw assetUpdateError;
     }
 
+    if (!updatedAsset) {
+      return jsonResponse(
+        {
+          success: false,
+          error:
+            "The asset changed during this request. Review the contract workspace before retrying.",
+        },
+        409
+      );
+    }
+
     // --------------------------------------------------
-    // TASK: EXECUTED CONTRACT
+    // 10. TASK COMPLETION HELPER
     // --------------------------------------------------
 
-    if (
-      body.executedContractReceived
+    async function completeTask(
+      taskType: string
     ) {
-      const {
-        error:
-          contractTaskError,
-      } = await supabase
-        .from(
-          "reo_asset_tasks"
-        )
+      const { error } = await supabase
+        .from("reo_asset_tasks")
         .update({
-          status:
-            "completed",
-
-          completed_at:
-            now,
-
-          updated_at:
-            now,
+          status: "completed",
+          completed_at: now,
+          updated_at: now,
         })
-        .eq(
-          "asset_id",
-          assetId
-        )
-        .eq(
-          "task_type",
-          "contract_review"
-        )
-        .eq(
-          "status",
-          "open"
-        );
+        .eq("asset_id", assetId)
+        .eq("task_type", taskType)
+        .eq("status", "open");
 
-      if (
-        contractTaskError
-      ) {
-        throw contractTaskError;
+      if (error) {
+        throw error;
       }
     }
 
     // --------------------------------------------------
-    // TASK: EARNEST MONEY
+    // 11. EXECUTED CONTRACT
     // --------------------------------------------------
 
     if (
-      body.earnestMoneyReceived
+      effectiveContract.executed_contract_received ===
+      true
     ) {
-      const {
-        error:
-          earnestTaskError,
-      } = await supabase
-        .from(
-          "reo_asset_tasks"
-        )
-        .update({
-          status:
-            "completed",
-
-          completed_at:
-            now,
-
-          updated_at:
-            now,
-        })
-        .eq(
-          "asset_id",
-          assetId
-        )
-        .eq(
-          "task_type",
-          "earnest_money_confirmation"
-        )
-        .eq(
-          "status",
-          "open"
-        );
-
-      if (
-        earnestTaskError
-      ) {
-        throw earnestTaskError;
-      }
+      await completeTask("contract_review");
     }
 
     // --------------------------------------------------
-    // MARKETING REPORT IS NO LONGER REQUIRED
-    // ONCE PROPERTY IS UNDER CONTRACT.
+    // 12. EARNEST MONEY
     // --------------------------------------------------
 
-    const {
-      error:
-        marketingTaskError,
-    } = await supabase
-      .from(
-        "reo_asset_tasks"
-      )
-      .update({
-        status:
-          "completed",
+    if (
+      effectiveContract.earnest_money_received ===
+      true
+    ) {
+      await completeTask(
+        "earnest_money_confirmation"
+      );
+    }
 
-        completed_at:
-          now,
+    // --------------------------------------------------
+    // 13. MARKETING REPORT
+    // --------------------------------------------------
 
-        updated_at:
-          now,
-      })
-      .eq(
-        "asset_id",
-        assetId
-      )
-      .eq(
-        "task_type",
-        "marketing_report"
-      )
-      .eq(
-        "status",
-        "open"
+    await completeTask("marketing_report");
+
+    // --------------------------------------------------
+    // 14. CLOSING PREPARATION
+    // --------------------------------------------------
+
+    if (eligibleForClosing) {
+      await completeTask(
+        "closing_preparation"
       );
 
-    if (
-      marketingTaskError
-    ) {
-      throw marketingTaskError;
-    }
-
-    // --------------------------------------------------
-    // MOVING TO CLOSING
-    // --------------------------------------------------
-
-    if (
-      eligibleForClosing
-    ) {
       const {
-        error:
-          closingTaskError,
+        data: existingClosingTask,
+        error: existingClosingTaskError,
       } = await supabase
-        .from(
-          "reo_asset_tasks"
-        )
-        .update({
-          status:
-            "completed",
-
-          completed_at:
-            now,
-
-          updated_at:
-            now,
-        })
-        .eq(
-          "asset_id",
-          assetId
-        )
-        .eq(
-          "task_type",
-          "closing_preparation"
-        )
-        .eq(
-          "status",
-          "open"
-        );
-
-      if (
-        closingTaskError
-      ) {
-        throw closingTaskError;
-      }
-
-      // Create final closing task
-      const {
-        data:
-          existingClosingTask,
-        error:
-          existingClosingTaskError,
-      } = await supabase
-        .from(
-          "reo_asset_tasks"
-        )
+        .from("reo_asset_tasks")
         .select("id")
-        .eq(
-          "asset_id",
-          assetId
-        )
-        .eq(
-          "task_type",
-          "complete_closing"
-        )
-        .eq(
-          "status",
-          "open"
-        )
+        .eq("asset_id", assetId)
+        .eq("task_type", "complete_closing")
+        .eq("status", "open")
         .limit(1);
 
-      if (
-        existingClosingTaskError
-      ) {
+      if (existingClosingTaskError) {
         throw existingClosingTaskError;
       }
 
-      if (
-        !existingClosingTask
-          ?.length
-      ) {
+      if (!existingClosingTask?.length) {
         const closingDate =
-          body.closingDate;
+          effectiveContract.closing_date;
 
         const dueAt =
+          typeof closingDate === "string" &&
           closingDate
             ? new Date(
                 `${closingDate}T12:00:00`
               ).toISOString()
             : new Date(
                 Date.now() +
-                  24 *
-                    60 *
-                    60 *
-                    1000
+                  24 * 60 * 60 * 1000
               ).toISOString();
 
         const {
-          error:
-            createClosingTaskError,
+          error: createClosingTaskError,
         } = await supabase
-          .from(
-            "reo_asset_tasks"
-          )
+          .from("reo_asset_tasks")
           .insert({
-            asset_id:
-              assetId,
+            asset_id: assetId,
 
-            task_type:
-              "complete_closing",
+            task_type: "complete_closing",
 
             title:
               "Complete Property Closing",
@@ -717,106 +730,135 @@ export async function POST(
             description:
               "Complete final closing, funding, deed, accounting, and disposition requirements.",
 
-            workflow_stage:
-              "closing",
+            workflow_stage: "closing",
 
-            priority:
-              "high",
+            priority: "high",
+            status: "open",
 
-            status:
-              "open",
+            due_at: dueAt,
 
-            due_at:
-              dueAt,
-
-            client_visible:
-              true,
-
-            is_sla_task:
-              true,
+            client_visible: true,
+            is_sla_task: true,
           });
 
-        if (
-          createClosingTaskError
-        ) {
+        if (createClosingTaskError) {
           throw createClosingTaskError;
         }
       }
     }
 
     // --------------------------------------------------
-    // ACTIVITY HISTORY
+    // 15. CLOSING APPROVAL ACTIVITY
+    // Avoid repeated activity on ordinary saves.
     // --------------------------------------------------
 
     if (
-      eligibleForClosing
+      newlyApprovedForClosing ||
+      movedToClosing
     ) {
-      const {
-        error:
-          activityError,
-      } = await supabase
-        .from(
-          "reo_asset_activity"
-        )
-        .insert({
-          asset_id:
-            assetId,
+      const { error: activityError } =
+        await supabase
+          .from("reo_asset_activity")
+          .insert({
+            asset_id: assetId,
 
-          activity_type:
-            "approved_for_closing",
+            activity_type:
+              "approved_for_closing",
 
-          title:
-            "Asset Approved for Closing",
+            title:
+              "Asset Approved for Closing",
 
-          description:
-            "All required contract milestones were completed and the asset was advanced to Closing.",
+            description:
+              "All required contract milestones were completed and the asset was approved for Closing.",
 
-          old_stage:
-            asset.workflow_stage,
+            old_stage:
+              asset.workflow_stage,
 
-          new_stage:
-            "closing",
+            new_stage: "closing",
 
-          client_visible:
-            true,
-        });
+            client_visible: true,
+          });
 
-      if (
-        activityError
-      ) {
+      if (activityError) {
         throw activityError;
       }
     }
 
-    return NextResponse.json({
+    // --------------------------------------------------
+    // 16. CLOSING APPROVAL WITHDRAWN
+    // Do not automatically move the asset backward.
+    // --------------------------------------------------
+
+    if (
+      wasApprovedForClosing &&
+      !eligibleForClosing
+    ) {
+      const { error: activityError } =
+        await supabase
+          .from("reo_asset_activity")
+          .insert({
+            asset_id: assetId,
+
+            activity_type:
+              "closing_approval_withdrawn",
+
+            title:
+              "Closing Approval Withdrawn",
+
+            description:
+              "Contract readiness changed or a critical exception was identified. Closing approval requires review.",
+
+            old_stage:
+              asset.workflow_stage,
+
+            new_stage:
+              asset.workflow_stage,
+
+            client_visible: false,
+          });
+
+      if (activityError) {
+        throw activityError;
+      }
+    }
+
+    // --------------------------------------------------
+    // 17. SUCCESS RESPONSE
+    // --------------------------------------------------
+
+    return jsonResponse({
       success: true,
 
-      contract:
-        contractRecord,
+      contract: contractRecord,
 
       closingReadiness,
 
-      movedToClosing:
-        eligibleForClosing,
+      movedToClosing,
+
+      eligibleForClosing,
 
       hasCriticalException,
     });
   } catch (error) {
+    const authResponse =
+      authorizationErrorResponse(error);
+
+    if (authResponse) {
+      return authResponse;
+    }
+
     console.error(
       "CAROLINA REO UNDER CONTRACT ERROR:",
       error
     );
 
-    return NextResponse.json(
+    return jsonResponse(
       {
+        success: false,
         error:
-          error instanceof Error
-            ? error.message
-            : "Unable to save Under Contract workspace.",
+          "Unable to save Under Contract workspace.",
       },
-      {
-        status: 500,
-      }
+      500
     );
   }
 }
