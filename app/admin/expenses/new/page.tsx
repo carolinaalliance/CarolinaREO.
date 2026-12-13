@@ -1,3 +1,6 @@
+import {
+  requireAdministratorPage,
+} from "../../../../lib/auth/permissions";
 import Link from "next/link";
 import { createClient } from "@supabase/supabase-js";
 import {
@@ -72,6 +75,8 @@ export default async function NewExpensePage({
     vendor?: string;
   }>;
 }) {
+await requireAdministratorPage();
+
   const {
     asset: assetId,
     workOrder: workOrderId,
@@ -566,52 +571,35 @@ export default async function NewExpensePage({
           </Section>
 
           <Section
-            icon={
-              <CalendarDays className="h-5 w-5" />
-            }
-            title="Client Reimbursement"
-            description="Track reimbursement of the asset expense by the institutional client."
-          >
-            <div className="grid gap-5 md:grid-cols-3">
-              <SelectField
-                label="Reimbursement Status"
-                name="reimbursement_status"
-                defaultValue="not_submitted"
-              >
-                <option value="not_submitted">
-                  Not Submitted
-                </option>
+  icon={
+    <CalendarDays className="h-5 w-5" />
+  }
+  title="Client Reimbursement"
+  description="Secure reimbursement management."
+>
+  <div className="rounded-xl border border-green-500/20 bg-green-500/[0.05] p-5">
+    <p className="text-sm font-semibold text-green-300">
+      Protected Reimbursement Workflow
+    </p>
 
-                <option value="submitted">
-                  Submitted
-                </option>
+    <p className="mt-2 text-sm leading-6 text-slate-400">
+      Client reimbursement is managed from the
+      expense detail page after this expense
+      has been saved.
+    </p>
 
-                <option value="approved">
-                  Approved
-                </option>
+    <p className="mt-3 text-sm leading-6 text-slate-400">
+      Reimbursement submissions, client approvals,
+      partial payments, receipts, disputes, and
+      final reconciliation are recorded through
+      the secure financial workflow.
+    </p>
 
-                <option value="reimbursed">
-                  Reimbursed
-                </option>
-
-                <option value="denied">
-                  Denied
-                </option>
-              </SelectField>
-
-              <Field
-                label="Reimbursed Amount"
-                name="reimbursed_amount"
-                placeholder="165.00"
-              />
-
-              <Field
-                label="Reimbursed Date"
-                name="reimbursed_date"
-                type="date"
-              />
-            </div>
-          </Section>
+    <div className="mt-4 inline-flex rounded-full border border-amber-500/20 bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-300">
+      Initial Status: Not Submitted
+    </div>
+  </div>
+</Section>
 
           <Section
             icon={
