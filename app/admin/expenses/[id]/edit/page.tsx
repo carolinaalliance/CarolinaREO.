@@ -1,3 +1,6 @@
+import {
+  requireAdministratorPage,
+} from "../../../../../lib/auth/permissions";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
@@ -65,6 +68,8 @@ export default async function EditExpensePage({
     id: string;
   }>;
 }) {
+ await requireAdministratorPage();
+
   const { id } =
     await params;
 
@@ -170,9 +175,39 @@ export default async function EditExpensePage({
         </div>
 
         <form
-          action={updateAction}
-          className="space-y-6"
-        >
+  action={updateAction}
+  className="space-y-6"
+>
+  <input
+    type="hidden"
+    name="expected_updated_at"
+    value={expense.updated_at}
+  />
+
+  {(
+    expense.payment_status === "paid" ||
+    Number(expense.paid_amount || 0) > 0 ||
+    Number(expense.reimbursed_amount || 0) > 0 ||
+    expense.reimbursement_status !== "not_submitted"
+  ) && (
+    <div className="rounded-2xl border border-amber-500/20 bg-amber-500/[0.05] p-5">
+      <p className="font-semibold text-amber-300">
+        Protected Financial Record
+      </p>
+
+      <p className="mt-2 text-sm leading-6 text-slate-400">
+        This expense contains established financial
+        history. Financial amounts, payment details,
+        invoice information, and related assignments
+        cannot be changed through ordinary editing.
+      </p>
+
+      <p className="mt-2 text-sm leading-6 text-slate-400">
+        Descriptions and internal notes may still
+        be updated, subject to financial validation.
+      </p>
+    </div>
+  )}
           <Section
             icon={
               <UserRound className="h-5 w-5" />
@@ -489,63 +524,83 @@ export default async function EditExpensePage({
           </Section>
 
           <Section
-            icon={
-              <CalendarDays className="h-5 w-5" />
-            }
-            title="Client Reimbursement"
-          >
-            <div className="grid gap-5 md:grid-cols-3">
-              <SelectField
-                label="Reimbursement Status"
-                name="reimbursement_status"
-                defaultValue={
-                  expense.reimbursement_status ||
-                  "not_submitted"
-                }
-              >
-                <option value="not_submitted">
-                  Not Submitted
-                </option>
+  icon={
+    <CalendarDays className="h-5 w-5" />
+  }
+  title="Client Reimbursement"
+>
+  <div className="rounded-xl border border-green-500/20 bg-green-500/[0.05] p-5">
 
-                <option value="submitted">
-                  Submitted
-                </option>
+    <p className="text-sm font-semibold text-green-300">
+      Secure Reimbursement Management
+    </p>
 
-                <option value="approved">
-                  Approved
-                </option>
+    <div className="mt-5 grid gap-4 md:grid-cols-3">
 
-                <option value="reimbursed">
-                  Reimbursed
-                </option>
+      <div>
+        <p className="text-xs uppercase tracking-wider text-slate-500">
+          Current Status
+        </p>
 
-                <option value="denied">
-                  Denied
-                </option>
-              </SelectField>
+        <p className="mt-2 font-semibold capitalize text-white">
+          {String(
+            expense.reimbursement_status ||
+            "not_submitted"
+          ).replace(/_/g, " ")}
+        </p>
+      </div>
 
-              <Field
-                label="Reimbursed Amount"
-                name="reimbursed_amount"
-                defaultValue={
-                  fieldValue(
-                    expense.reimbursed_amount
-                  )
-                }
-              />
+      <div>
+        <p className="text-xs uppercase tracking-wider text-slate-500">
+          Eligible Amount
+        </p>
 
-              <Field
-                label="Reimbursed Date"
-                name="reimbursed_date"
-                type="date"
-                defaultValue={
-                  fieldValue(
-                    expense.reimbursed_date
-                  )
-                }
-              />
-            </div>
-          </Section>
+        <p className="mt-2 font-semibold text-white">
+          {new Intl.NumberFormat("en-US", {
+            style: "currency",
+            currency: "USD",
+          }).format(
+            Number(
+              expense.reimbursement_eligible_amount || 0
+            )
+          )}
+        </p>
+      </div>
+
+      <div>
+        <p className="text-xs uppercase tracking-wider text-slate-500">
+          Reimbursed Amount
+        </p>
+
+        <p className="mt-2 font-semibold text-green-400">
+          {new Intl.NumberFormat("en-US", {
+            style: "currency",
+            currency: "USD",
+          }).format(
+            Number(
+              expense.reimbursed_amount || 0
+            )
+          )}
+        </p>
+      </div>
+
+    </div>
+
+    <p className="mt-5 text-sm leading-6 text-slate-400">
+      Reimbursement information is protected by
+      the financial audit system and cannot be
+      changed through ordinary expense editing.
+    </p>
+
+    <Link
+      href={`/admin/expenses/${expense.id}`}
+      className="mt-4 inline-flex rounded-xl border border-green-500/30 bg-green-500/10 px-4 py-2.5 text-sm font-semibold text-green-300 transition hover:bg-green-500/20"
+    >
+      Manage Reimbursement
+    </Link>
+
+  </div>
+</Section>
 
           <Section
             title="Internal Notes"
